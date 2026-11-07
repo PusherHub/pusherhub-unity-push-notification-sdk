@@ -1476,14 +1476,36 @@ namespace PusherHubSDK
         InAppMessage message;
         Action<InAppOutcome, string> onFinish;
         CanvasGroup group;
+        RectTransform safeArea;
         RectTransform card;
+        // What the card shows, in a ScrollRect: taller than the screen allows
+        // (often the case on a phone held sideways), it scrolls.
+        RectTransform content;
+        ScrollRect scroll;
+        // Fullscreen only: the content is at least the screen's height, so
+        // short content sits in the middle.
+        LayoutElement contentMinHeight;
         GameObject createdEventSystem;
         bool finished;
+        bool isFullscreen;
         float scale;
         float contentWidth;
+        float maxCardHeight;
+        float maxImageHeight;
+        Rect laidOutSafeArea;
+        Vector2Int laidOutScreen;
         Color textColor;
         Color cardColor;
+        // Each picture's layout slot and its height-to-width ratio, resized
+        // with the screen.
+        readonly List<KeyValuePair<LayoutElement, float>> pictures = new List<KeyValuePair<LayoutElement, float>>();
         readonly List<UnityEngine.Object> loaded = new List<UnityEngine.Object>();
+
+        /// <summary>
+        /// On a wide screen (a phone held sideways, a tablet), a full-screen
+        /// message keeps a readable column, like the other PusherHub SDKs.
+        /// </summary>
+        const float MaxFullscreenWidth = 640f;
 
         internal static PusherHubInAppView Show(InAppMessage message, Action<InAppOutcome, string> onFinish)
         {
@@ -1501,7 +1523,7 @@ namespace PusherHubSDK
             scale = PusherHubScreen.Scale();
             textColor = PusherHubColors.Parse(message.TextColor) ?? DefaultTextColor;
             cardColor = PusherHubColors.Parse(message.BackgroundColor) ?? Color.white;
-            var isFullscreen = message.Type == "fullscreen";
+            isFullscreen = message.Type == "fullscreen";
 
             var canvas = gameObject.AddComponent<Canvas>();
             canvas.renderMode = RenderMode.ScreenSpaceOverlay;
@@ -1525,39 +1547,27 @@ namespace PusherHubSDK
             backdropImage.color = isFullscreen ? cardColor : message.Type == "banner" ? Color.clear : new Color(0, 0, 0, 0.4f);
             if (!isFullscreen) OnTap(backdrop.gameObject, () => Finish(InAppOutcome.Dismissed, null));
 
-            var safeArea = Child("SafeArea", transform);
-            var safe = Screen.safeArea;
-            safeArea.anchorMin = new Vector2(safe.xMin / Screen.width, safe.yMin / Screen.height);
-            safeArea.anchorMax = new Vector2(safe.xMax / Screen.width, safe.yMax / Screen.height);
-            safeArea.offsetMin = safeArea.offsetMax = Vector2.zero;
-            var safeWidth = safe.width / scale;
-
+            safeArea = Child("SafeArea", transform);
             card = Child("Card", safeArea);
             var padding = message.Padding ?? 16f;
-            float cardWidth;
             if (isFullscreen)
             {
                 Stretch(card);
-                cardWidth = safeWidth;
             }
             else
             {
-                var isEdge = message.Type == "banner" || message.Type == "bottom_sheet";
-                // Capped so a landscape screen gets a card, not a strip
-                // across the whole display.
-                cardWidth = Mathf.Min(safeWidth - (isEdge ? 24f : 48f), isEdge ? 600f : 420f);
                 var anchorY = message.Type == "banner" ? 1f : message.Type == "bottom_sheet" ? 0f : 0.5f;
                 card.anchorMin = card.anchorMax = card.pivot = new Vector2(0.5f, anchorY);
                 card.anchoredPosition = new Vector2(0, message.Type == "banner" ? -8f : message.Type == "bottom_sheet" ? 8f : 0f);
-                card.sizeDelta = new Vector2(cardWidth, 0);
-                var fitter = card.gameObject.AddComponent<ContentSizeFitter>();
-                fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
             }
-            contentWidth = cardWidth - padding * 2;
 
             var cardImage = card.gameObject.AddComponent<Image>();
             cardImage.color = isFullscreen ? Color.clear : cardColor;
-            if (!isFullscreen)
+            if (isFullscreen)
+            {
+                card.gameObject.AddComponent<RectMask2D>();
+            }
+            else
             {
                 cardImage.sprite = PusherHubSprites.Rounded(16, scale);
                 cardImage.type = Image.Type.Sliced;
@@ -1565,7 +1575,25 @@ namespace PusherHubSDK
                 card.gameObject.AddComponent<Mask>().showMaskGraphic = true;
             }
 
-            var layout = card.gameObject.AddComponent<VerticalLayoutGroup>();
+            // Behind the content, and not scrolling with it.
+            if (message.BackgroundImage != null) AddBackgroundImage(message.BackgroundImage);
+
+            content = Child("Content", card);
+            if (isFullscreen)
+            {
+                content.anchorMin = content.anchorMax = content.pivot = new Vector2(0.5f, 1f);
+                contentMinHeight = content.gameObject.AddComponent<LayoutElement>();
+            }
+            else
+            {
+                content.anchorMin = new Vector2(0f, 1f);
+                content.anchorMax = Vector2.one;
+                content.pivot = new Vector2(0.5f, 1f);
+                content.offsetMin = content.offsetMax = Vector2.zero;
+            }
+            content.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+            var layout = content.gameObject.AddComponent<VerticalLayoutGroup>();
             var pad = Mathf.RoundToInt(padding);
             layout.padding = new RectOffset(pad, pad, pad, pad);
             layout.spacing = 8;
@@ -1575,7 +1603,15 @@ namespace PusherHubSDK
             layout.childForceExpandWidth = true;
             layout.childForceExpandHeight = false;
 
-            if (message.BackgroundImage != null) AddBackgroundImage(message.BackgroundImage);
+            scroll = card.gameObject.AddComponent<ScrollRect>();
+            scroll.content = content;
+            scroll.viewport = card;
+            scroll.horizontal = false;
+            scroll.vertical = false;
+            scroll.movementType = ScrollRect.MovementType.Clamped;
+            scroll.scrollSensitivity = 20;
+
+            LayOut();
 
             if (message.ContentMode == "blocks")
             {
@@ -1595,11 +1631,84 @@ namespace PusherHubSDK
             }
         }
 
+        /// <summary>
+        /// Sizes the message to the screen it's on now: inside the safe area
+        /// (clear of a notch or Dynamic Island, wherever rotation put it),
+        /// the card a readable width, pictures short enough to leave room for
+        /// the text and buttons. Runs again if the screen turns while the
+        /// message is up.
+        /// </summary>
+        void LayOut()
+        {
+            var safe = Screen.safeArea;
+            laidOutSafeArea = safe;
+            laidOutScreen = new Vector2Int(Screen.width, Screen.height);
+            safeArea.anchorMin = new Vector2(safe.xMin / Screen.width, safe.yMin / Screen.height);
+            safeArea.anchorMax = new Vector2(safe.xMax / Screen.width, safe.yMax / Screen.height);
+            safeArea.offsetMin = safeArea.offsetMax = Vector2.zero;
+            var safeWidth = safe.width / scale;
+            var safeHeight = safe.height / scale;
+            var padding = message.Padding ?? 16f;
+
+            float width;
+            if (isFullscreen)
+            {
+                width = Mathf.Min(safeWidth, MaxFullscreenWidth);
+                content.sizeDelta = new Vector2(width, content.sizeDelta.y);
+                contentMinHeight.minHeight = safeHeight;
+                maxImageHeight = safeHeight * 0.5f;
+            }
+            else
+            {
+                var isEdge = message.Type == "banner" || message.Type == "bottom_sheet";
+                // Capped so a landscape screen gets a card, not a strip
+                // across the whole display.
+                width = Mathf.Min(safeWidth - (isEdge ? 24f : 48f), isEdge ? 600f : 420f);
+                card.sizeDelta = new Vector2(width, card.sizeDelta.y);
+                // A banner keeps most of the game in view; the rest may use
+                // the whole height.
+                maxCardHeight = Mathf.Max(0f, message.Type == "banner" ? safeHeight * 0.6f : safeHeight - 16f);
+                maxImageHeight = safeHeight * 0.4f;
+            }
+            contentWidth = width - padding * 2;
+
+            foreach (var picture in pictures)
+            {
+                picture.Key.preferredHeight = PictureHeight(picture.Value);
+            }
+            LayoutRebuilder.MarkLayoutForRebuild(content);
+        }
+
+        /// <summary>The full content width, shrunk to fit maxImageHeight — whole, never cropped.</summary>
+        float PictureHeight(float heightPerWidth)
+        {
+            return Mathf.Min(contentWidth * heightPerWidth, maxImageHeight);
+        }
+
+        void LateUpdate()
+        {
+            if (content == null) return;
+            if (Screen.safeArea != laidOutSafeArea || Screen.width != laidOutScreen.x || Screen.height != laidOutScreen.y)
+            {
+                LayOut();
+            }
+
+            // A card is as tall as its content, up to maxCardHeight; past
+            // that its content scrolls.
+            var contentHeight = content.rect.height;
+            if (!isFullscreen)
+            {
+                var height = Mathf.Min(contentHeight, maxCardHeight);
+                if (Mathf.Abs(card.sizeDelta.y - height) > 0.5f) card.sizeDelta = new Vector2(card.sizeDelta.x, height);
+            }
+            scroll.vertical = contentHeight > card.rect.height + 0.5f;
+        }
+
         void AddSimpleContent(bool isFullscreen)
         {
             var alignment = isFullscreen ? TextAnchor.UpperCenter : TextAnchor.UpperLeft;
 
-            if (message.Image != null) AddRemoteImage(message.Image, card, null);
+            if (message.Image != null) AddRemoteImage(message.Image, content, null);
             if (message.Heading != null)
             {
                 // Keeps a long heading clear of the ✕ drawn over its corner.
@@ -1636,7 +1745,7 @@ namespace PusherHubSDK
                     if (block.ClickActionType != null) OnTap(text, () => HandleBlockTap(block));
                     break;
                 case "image":
-                    if (block.Image != null) AddRemoteImage(block.Image, card, block.ClickActionType != null ? () => HandleBlockTap(block) : (Action)null);
+                    if (block.Image != null) AddRemoteImage(block.Image, content, block.ClickActionType != null ? () => HandleBlockTap(block) : (Action)null);
                     break;
                 case "button":
                     AddButton(
@@ -1665,7 +1774,7 @@ namespace PusherHubSDK
 
         GameObject AddText(string value, int fontSize, FontStyle style, Color color, TextAnchor alignment, int rightInset)
         {
-            var holder = Child("Text", card);
+            var holder = Child("Text", content);
             var holderLayout = holder.gameObject.AddComponent<VerticalLayoutGroup>();
             holderLayout.padding = new RectOffset(0, rightInset, 0, 0);
             holderLayout.childControlWidth = holderLayout.childControlHeight = true;
@@ -1689,7 +1798,7 @@ namespace PusherHubSDK
 
         void AddButton(string label, Color labelColor, Color background, float cornerRadius, Action onClick)
         {
-            var button = Child("Button", card);
+            var button = Child("Button", content);
             var element = button.gameObject.AddComponent<LayoutElement>();
             element.minHeight = element.preferredHeight = 44;
             var image = button.gameObject.AddComponent<Image>();
@@ -1712,9 +1821,10 @@ namespace PusherHubSDK
         }
 
         /// <summary>
-        /// The whole image at its natural aspect ratio — no crop, no
-        /// letterboxing — matching the dashboard preview's &lt;img class="w-full"&gt;.
-        /// Takes no space until it has loaded.
+        /// The whole image at its natural aspect ratio — never cropped —
+        /// matching the dashboard preview's &lt;img class="w-full"&gt;, up to
+        /// maxImageHeight: a taller picture shrinks to fit, centered. Takes no
+        /// space until it has loaded.
         /// </summary>
         void AddRemoteImage(string url, RectTransform parent, Action onClick)
         {
@@ -1730,9 +1840,11 @@ namespace PusherHubSDK
             StartCoroutine(LoadSprite(url, sprite =>
             {
                 image.sprite = sprite;
-                element.preferredHeight = contentWidth * sprite.rect.height / sprite.rect.width;
+                var heightPerWidth = sprite.rect.height / sprite.rect.width;
+                pictures.Add(new KeyValuePair<LayoutElement, float>(element, heightPerWidth));
+                element.preferredHeight = PictureHeight(heightPerWidth);
                 holder.gameObject.SetActive(true);
-                LayoutRebuilder.MarkLayoutForRebuild(card);
+                LayoutRebuilder.MarkLayoutForRebuild(content);
             }));
         }
 

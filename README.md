@@ -10,7 +10,7 @@ Push notifications and in-app messages for your Unity game on **Android and iOS*
 - Links a phone to your player id with `Login()` — remembered across restarts until `Logout()`
 - Reports notification opens and clicks; a tapped notification opens its deep link (or your own handler)
 - Hands your game each tapped notification's Custom Data, so you can open the right screen
-- Shows in-app messages (banner, modal, full screen, center popup, bottom sheet) with Unity UI, on top of your game
+- Shows in-app messages (banner, modal, full screen, center popup, bottom sheet) with Unity UI, on top of your game — fitted to portrait and landscape screens, scrolling when a message is taller than the screen
 - Sets up the Android manifest and the Xcode project for you during the build — nothing to edit by hand
 
 The SDK is a single file, [`Assets/PusherHub/PusherHub.cs`](Assets/PusherHub/PusherHub.cs) (namespace `PusherHubSDK`).
@@ -54,7 +54,7 @@ public static class PusherHubSetup
             PusherHub.CollectDeviceMetadata();
         });
 
-        // Optional: shows in-app messages.
+        // Shows in-app messages. Keep it, or they never appear.
         PusherHub.EnableInAppMessages();
         PusherHub.CheckForInAppMessages();
     }
