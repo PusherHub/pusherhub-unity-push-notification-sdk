@@ -1351,6 +1351,12 @@ namespace PusherHubSDK
         public string Image { get; private set; }
         public string ButtonText { get; private set; }
         public string ButtonDeepLink { get; private set; }
+        /// <summary>
+        /// A "simple" message only: tapping anywhere on the card (heading,
+        /// text, picture) opens ButtonDeepLink too, not just the button. The ✕
+        /// still only closes.
+        /// </summary>
+        public bool CardClick { get; private set; }
         public string BackgroundColor { get; private set; }
         public string TextColor { get; private set; }
         public bool ShowCloseButton { get; private set; }
@@ -1389,6 +1395,7 @@ namespace PusherHubSDK
                 Image = PusherHubJson.NonEmptyString(json, "image"),
                 ButtonText = PusherHubJson.NonEmptyString(json, "button_text"),
                 ButtonDeepLink = PusherHubJson.NonEmptyString(json, "button_deep_link"),
+                CardClick = PusherHubJson.Bool(json, "card_click") ?? false,
                 BackgroundColor = PusherHubJson.NonEmptyString(json, "background_color"),
                 TextColor = PusherHubJson.NonEmptyString(json, "text_color"),
                 ShowCloseButton = PusherHubJson.Bool(json, "show_close_button") ?? true,
@@ -1728,6 +1735,16 @@ namespace PusherHubSDK
                     if (message.ButtonDeepLink != null) Finish(InAppOutcome.Opened, message.ButtonDeepLink);
                     else Finish(InAppOutcome.Closed, null);
                 });
+            }
+
+            // "Also open it when the card is tapped": the content behind the
+            // heading, text and picture opens the link like the button does.
+            // It's the content, not the card, that takes the tap, so a drag
+            // that scrolls a long card isn't taken for a tap. The button and
+            // the ✕ sit above it and keep their own actions.
+            if (message.CardClick && message.ButtonDeepLink != null)
+            {
+                OnTap(content.gameObject, () => Finish(InAppOutcome.Opened, message.ButtonDeepLink));
             }
         }
 
