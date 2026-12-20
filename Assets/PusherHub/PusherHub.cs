@@ -55,6 +55,10 @@ namespace PusherHubSDK
 {
     public static class PusherHub
     {
+        /// <summary>This SDK file's version. It's sent when the device registers, so the
+        /// dashboard's SDK Integration tab can tell you when a newer one is out.</summary>
+        public const string SdkVersion = "1.0.0";
+
         const string AnonymousIdKey = "pushhub_anonymous_id_v2";
 
         // The signed-in user's ID from Login() (or RegisterDevice(externalId)),
@@ -580,6 +584,8 @@ namespace PusherHubSDK
                 { "token", token },
                 { "platform", Application.platform == RuntimePlatform.IPhonePlayer ? "ios" : "android" },
                 { "notification_permission", permission },
+                { "sdk", "unity" },
+                { "sdk_version", SdkVersion },
             };
             // Covers both ways a rotation arrives: TokenReceived while running,
             // and a different token on a later launch.
